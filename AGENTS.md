@@ -24,9 +24,8 @@ Aplicación web de gestión de biblioteca personal desarrollada con un doble obj
 8. **Limpieza de suscripciones:** Cualquier listener en tiempo real (`onSnapshot`) o suscripción de autenticación (`onAuthStateChanged`) debe limpiarse correctamente al desmontar el componente.
 
 ## Flujo de trabajo con GitHub Issues y ramas
-1. **Entrada por `issue-manager`:** Todo cambio o nueva funcionalidad comienza en `issue-manager`, que analiza el prompt y decide si se crea una única Issue acotada o se divide en varias Issues pequeñas e independientes.
-2. **Rama dedicada por Issue:** Cada Issue se desarrolla en su propia rama creada a partir de `dev` siguiendo el formato `issue-<numero>-<descripcion-corta-en-kebab-case>` (ejemplo: `issue-4-firestore-books-service`). Nunca trabajar directamente sobre `main` ni mezclar varias Issues en la misma rama.
-3. **Planificación previa (`architect`):** Antes de escribir código para una Issue concreta, `architect` define el plan técnico, los archivos afectados y los criterios de aceptación.
-4. **Implementación (`ui-builder` / `api-integrator`):** Se codifica únicamente lo definido para esa Issue dentro de su rama, manteniendo separada la capa de interfaz (React + Bootstrap) de la lógica de datos (Firebase y Open Library).
-5. **Auditoría y pruebas (`reviewer` / `qa-tester`):** Antes de dar la Issue por válida, se revisa la calidad del código y se comprueban los casos límite y criterios de aceptación.
-6. **Integración en `dev` y cierre automático:** Al incorporar la rama de la Issue en `dev`, la Issue debe cerrarse automáticamente (mediante `Closes #<numero>` en el PR o commit de fusión, o cerrándola tras confirmar el merge en `dev`).
+1. **Entrada por `tech-lead`:** Todo cambio o nueva funcionalidad comienza en `tech-lead`, que analiza el prompt, decide si se crea una Issue o se divide en varias Issues pequeñas, crea las Issues y la rama en GitHub mediante terminal y entrega el plan técnico antes de escribir código.
+2. **Rama dedicada por Issue:** Cada Issue se desarrolla en su propia rama creada a partir de `dev` siguiendo el formato `issue-<numero>-<descripcion-corta-en-kebab-case>` (ejemplo: `issue-4-base-project-setup`). Nunca trabajar directamente sobre `main` ni mezclar varias Issues en la misma rama.
+3. **Implementación (`ui-builder` / `api-integrator`):** Se codifica únicamente lo definido en el plan de esa Issue dentro de su rama, manteniendo separada la capa de interfaz (React + Bootstrap) de la lógica de datos (Firebase y Open Library).
+4. **Auditoría y pruebas (`reviewer` / `qa-tester`):** Antes de dar la Issue por válida, se revisa la calidad del código y se comprueban los casos límite y criterios de aceptación.
+5. **Integración en `dev` y cierre automático:** Al incorporar la rama de la Issue en `dev`, la Issue debe cerrarse automáticamente (mediante `Closes #<numero>` en el PR o commit de fusión, o cerrándola tras confirmar el merge en `dev`).
