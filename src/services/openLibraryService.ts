@@ -137,6 +137,106 @@ export function normalizeSearchDoc(doc: unknown): BookSearchResult | null {
   return result
 }
 
+// Default page size for searches; the consumer can override it via options.
+const DEFAULT_LIMIT = 20
+
+/**
+ * Duck typing on `name`: an aborted fetch rejects with a DOMException (or
+ * Error) named 'AbortError', without importing concrete classes.
+ */
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { name?: unknown }).name === 'AbortError'
+  )
+}
+
+/**
+ * Extracts the `docs` array from the JSON payload. Any anomaly (payload not
+ * an object, `docs` missing or not an array) yields an empty list: with HTTP
+ * 200 the API anomaly is defensive empty results, not a user-facing error
+ * (AGENTS.md rule 4).
+ */
+function extractDocs(payload: unknown): unknown[] {
+  if (
+    typeof payload === 'object' &&
+    payload !== null &&
+    !Array.isArray(payload)
+  ) {
+    const docs = (payload as { docs?: unknown }).docs
+    if (Array.isArray(docs)) {
+      return docs
+    }
+  }
+  return []
+}
+
+/**
+ * Searches Open Library (`search.json`) with a single `q` parameter: the API
+ * matches title, author, ISBN and free text with one param, so per-field
+ * params would be over-engineering. Never throws: returns a discriminated
+ * `BookSearchOutcome` (same pattern as the other services).
+ *
+ * - Empty/blank query → empty results WITHOUT calling fetch.
+ * - URL built with `URLSearchParams` (correct accent/space encoding);
+ *   `limit` defaults to 20 and is passed through as-is.
+ * - AbortError (cancellation triggered by the consumer while typing) is NOT
+ *   an error: it becomes empty results. The search controller guarantees
+ *   stale outcomes never reach the UI.
+ * - HTTP != 200, network failure and invalid JSON become Spanish messages
+ *   via the inline status check and `mapOpenLibraryError`.
+ *
+ * @param query - Raw search text (title, author, ISBN or free text).
+ * @param options - `limit` (default 20) and `signal` for cancellation.
+ * @returns Success with normalized results, or an error message.
+ */
+export async function searchBooks(
+  query: string,
+  options: SearchBooksOptions = {},
+): Promise<BookSearchOutcome> {
+  if (query.trim().length === 0) {
+    return { ok: true, results: [] }
+  }
+
+  const { limit = DEFAULT_LIMIT, signal } = options
+
+  // Señal ya abortada antes de llamar: mismo desenlace que una cancelación.
+  if (signal?.aborted === true) {
+    return { ok: true, results: [] }
+  }
+
+  try {
+    const url = new URL('https://openlibrary.org/search.json')
+    url.searchParams.set('q', query)
+    url.searchParams.set('limit', String(limit))
+
+    const response = await fetch(url.toString(), { signal })
+
+    if (!response.ok) {
+      // El `status` está a mano aquí, así que el mensaje se construye en línea.
+      return {
+        ok: false,
+        message: `Open Library no respondió (HTTP ${response.status}).`,
+      }
+    }
+
+    const payload: unknown = await response.json()
+    const results = extractDocs(payload)
+      .map(normalizeSearchDoc)
+      .filter((book): book is BookSearchResult => book !== null)
+
+    return { ok: true, results }
+  } catch (error) {
+    // La cancelación la dispara el propio consumer al teclear; tratarla como
+    // error mostraría mensajes falsos, así que devuelve resultados vacíos.
+    if (isAbortError(error)) {
+      return { ok: true, results: [] }
+    }
+    return { ok: false, message: mapOpenLibraryError(error) }
+  }
+}
+
 /**
  * Construye la URL de portada (tamaño medio) de Open Library para un `coverId`.
  * Devuelve `null` cuando no hay identificador utilizable (ausente, no entero o

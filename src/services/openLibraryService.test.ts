@@ -4,6 +4,7 @@ import {
   getCoverUrl,
   mapOpenLibraryError,
   normalizeSearchDoc,
+  searchBooks,
 } from './openLibraryService'
 
 // `fetch` se sustituye por un mock global en cada test (vi.stubGlobal) y se
@@ -19,6 +20,36 @@ afterEach(() => {
   vi.useRealTimers()
   fetchMock.mockReset()
 })
+
+// Minimal fake Response: the service only uses `ok`, `status` and `json()`.
+function makeJsonResponse(
+  payload: unknown,
+  init?: { ok?: boolean; status?: number },
+): Response {
+  return {
+    ok: init?.ok ?? true,
+    status: init?.status ?? 200,
+    json: () => Promise.resolve(payload),
+  } as unknown as Response
+}
+
+// Doc completo de ejemplo (search.json real devuelve más campos; el servicio
+// solo consume estos).
+const fullDoc = {
+  key: '/works/OL123W',
+  title: 'Dune',
+  author_name: ['Frank Herbert'],
+  cover_i: 8487283,
+  isbn: ['9780441013593'],
+  first_publish_year: 1965,
+}
+
+// URL recibida por el mock de fetch, parseada para asertar parámetros.
+function lastRequestedUrl(): URL {
+  const call = fetchMock.mock.calls.at(-1)
+  expect(call).toBeDefined()
+  return new URL(String(call?.[0]))
+}
 
 describe('getCoverUrl', () => {
   it('con un coverId entero positivo construye la URL de portada -M', () => {
@@ -253,5 +284,144 @@ describe('normalizeSearchDoc', () => {
     expect(normalizeSearchDoc(42)).toBeNull()
     expect(normalizeSearchDoc('Dune')).toBeNull()
     expect(normalizeSearchDoc(true)).toBeNull()
+  })
+})
+describe('searchBooks', () => {
+  it('mapea una respuesta completa a resultados normalizados', async () => {
+    fetchMock.mockResolvedValue(
+      makeJsonResponse({ numFound: 1, docs: [fullDoc] }),
+    )
+
+    const outcome = await searchBooks('dune')
+
+    expect(outcome).toEqual({
+      ok: true,
+      results: [
+        {
+          openLibraryKey: '/works/OL123W',
+          title: 'Dune',
+          authors: ['Frank Herbert'],
+          coverId: 8487283,
+          isbn: '9780441013593',
+          firstPublishYear: 1965,
+        },
+      ],
+    })
+  })
+
+  it('con numFound 0 y docs vacíos devuelve resultados vacíos sin error', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+
+    expect(await searchBooks('xyz')).toEqual({ ok: true, results: [] })
+  })
+
+  it('si docs no es un array (anomalía de la API) devuelve resultados vacíos', async () => {
+    for (const payload of [{ numFound: 3 }, { docs: 'no-array' }, null, 42]) {
+      fetchMock.mockResolvedValue(makeJsonResponse(payload))
+      expect(await searchBooks('dune')).toEqual({ ok: true, results: [] })
+    }
+  })
+
+  it('descarta en silencio los docs inválidos y conserva los válidos', async () => {
+    fetchMock.mockResolvedValue(
+      makeJsonResponse({
+        numFound: 4,
+        docs: [fullDoc, { title: 'sin key' }, null, 42],
+      }),
+    )
+
+    const outcome = await searchBooks('dune')
+    expect(outcome.ok).toBe(true)
+    if (outcome.ok) {
+      expect(outcome.results).toHaveLength(1)
+      expect(outcome.results[0]?.openLibraryKey).toBe('/works/OL123W')
+    }
+  })
+
+  it('con HTTP != 200 devuelve el error en español con el código', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({}, { ok: false, status: 500 }))
+
+    expect(await searchBooks('dune')).toEqual({
+      ok: false,
+      message: 'Open Library no respondió (HTTP 500).',
+    })
+  })
+
+  it('si fetch rechaza con TypeError (red) devuelve el mensaje de red', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+
+    expect(await searchBooks('dune')).toEqual({
+      ok: false,
+      message: 'Error de red. Comprueba tu conexión e inténtalo de nuevo.',
+    })
+  })
+
+  it('si el JSON es inválido (SyntaxError) devuelve el mensaje genérico', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+    })
+
+    expect(await searchBooks('dune')).toEqual({
+      ok: false,
+      message: 'No se han podido buscar libros. Inténtalo de nuevo.',
+    })
+  })
+
+  it('con señal ya abortada devuelve resultados vacíos sin llamar a fetch', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    const outcome = await searchBooks('dune', { signal: controller.signal })
+
+    expect(outcome).toEqual({ ok: true, results: [] })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('el AbortError (duck typing) no se reporta como error', async () => {
+    const abortError = new Error('The user aborted a request.')
+    abortError.name = 'AbortError'
+    fetchMock.mockRejectedValue(abortError)
+
+    expect(await searchBooks('dune')).toEqual({ ok: true, results: [] })
+  })
+
+  it('query vacía o en blanco devuelve resultados vacíos SIN llamar a fetch', async () => {
+    expect(await searchBooks('')).toEqual({ ok: true, results: [] })
+    expect(await searchBooks('   ')).toEqual({ ok: true, results: [] })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('construye la URL con q codificado y limit 20 por defecto', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+
+    await searchBooks('señor   dune')
+
+    const url = lastRequestedUrl()
+    expect(`${url.origin}${url.pathname}`).toBe(
+      'https://openlibrary.org/search.json',
+    )
+    expect(url.searchParams.get('q')).toBe('señor   dune')
+    expect(url.searchParams.get('limit')).toBe('20')
+  })
+
+  it('el limit personalizado pasa tal cual a la URL', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+
+    await searchBooks('dune', { limit: 5 })
+
+    expect(lastRequestedUrl().searchParams.get('limit')).toBe('5')
+  })
+
+  it('propaga la signal al fetch', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+    const controller = new AbortController()
+
+    await searchBooks('dune', { signal: controller.signal })
+
+    expect(fetchMock).toHaveBeenCalledWith(expect.any(String), {
+      signal: controller.signal,
+    })
   })
 })
