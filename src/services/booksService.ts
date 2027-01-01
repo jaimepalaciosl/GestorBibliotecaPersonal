@@ -1,5 +1,14 @@
-import { collection, onSnapshot } from 'firebase/firestore'
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  onSnapshot,
+  updateDoc,
+} from 'firebase/firestore'
 import type { Book, ReadingStatus } from '../types/book'
+import { stripUndefinedFields } from '../utils/bookUtils'
 import { getFirebase } from './firebase'
 
 export type BooksUnsubscribe = () => void
@@ -133,4 +142,109 @@ export function subscribeToBooks(
     },
     onError,
   )
+}
+
+/**
+ * Pure function: translates any unknown error into a Spanish message ready
+ * to show, using duck typing on `code` (same pattern as mapAuthError, so no
+ * concrete Firebase classes are imported). The raw message is never exposed.
+ */
+export function mapBooksError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null
+      ? (error as { code?: string }).code
+      : undefined
+
+  switch (code) {
+    case 'permission-denied':
+      return 'No tienes permiso para modificar tus libros.'
+    case 'unavailable':
+      return 'Servicio no disponible. Comprueba tu conexión e inténtalo de nuevo.'
+    case 'not-found':
+    case 'failed-precondition':
+      // updateDoc sobre un doc borrado cae aquí: "El libro ya no existe."
+      return 'El libro ya no existe.'
+    default:
+      // Sin `code` (error de configuración de getFirebase(), red, etc.)
+      // solo se muestra el mensaje genérico.
+      return 'No se ha podido guardar el cambio. Inténtalo de nuevo.'
+  }
+}
+
+/**
+ * Crea un libro en `users/{uid}/books` con auto-id de Firestore y estampa
+ * createdAt/updatedAt = Date.now(). Las claves con valor `undefined` del
+ * input se omiten (Firestore las rechaza por defecto; en creación no se usa
+ * deleteField). Nunca lanza: devuelve ServiceResult.
+ */
+export async function createBook(
+  uid: string,
+  input: NewBook,
+): Promise<ServiceResult> {
+  try {
+    const { db } = getFirebase()
+    const booksRef = collection(db, 'users', uid, 'books')
+    const now = Date.now()
+
+    await addDoc(booksRef, {
+      ...stripUndefinedFields(input),
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    return { ok: true }
+  } catch (error) {
+    // Cubre tanto el fallo de addDoc como el de getFirebase() por config.
+    return { ok: false, message: mapBooksError(error) }
+  }
+}
+
+/**
+ * Parche parcial sobre `users/{uid}/books/{bookId}` con updateDoc (no pisa
+ * campos ajenos). Convención explícita: una clave del patch con valor
+ * `undefined` significa "borrar ese campo" y se traduce a deleteField().
+ * Siempre renueva `updatedAt`. No se permite parchear id/createdAt/updatedAt
+ * (no están en NewBook). Nunca lanza: devuelve ServiceResult.
+ */
+export async function updateBook(
+  uid: string,
+  bookId: string,
+  patch: Partial<NewBook>,
+): Promise<ServiceResult> {
+  try {
+    const { db } = getFirebase()
+    const bookRef = doc(db, 'users', uid, 'books', bookId)
+
+    // deleteField() es el mecanismo más simple y explícito: se itera el
+    // patch y cada valor undefined se convierte en un campo a borrar.
+    const updates: Record<string, unknown> = {}
+    for (const [field, value] of Object.entries(patch)) {
+      updates[field] = value === undefined ? deleteField() : value
+    }
+    updates['updatedAt'] = Date.now()
+
+    await updateDoc(bookRef, updates)
+
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: mapBooksError(error) }
+  }
+}
+
+/**
+ * Borra el doc `users/{uid}/books/{bookId}`. Si hay una suscripción activa,
+ * onSnapshot entrega el `remove` automáticamente y la UI recibe la lista ya
+ * sin el libro. Nunca lanza: devuelve ServiceResult.
+ */
+export async function deleteBook(
+  uid: string,
+  bookId: string,
+): Promise<ServiceResult> {
+  try {
+    const { db } = getFirebase()
+    await deleteDoc(doc(db, 'users', uid, 'books', bookId))
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: mapBooksError(error) }
+  }
 }
