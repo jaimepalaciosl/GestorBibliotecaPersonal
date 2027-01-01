@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BookSearchResult } from '../types/book'
 import {
+  createSearchController,
   getCoverUrl,
   mapOpenLibraryError,
   normalizeSearchDoc,
@@ -49,6 +50,18 @@ function lastRequestedUrl(): URL {
   const call = fetchMock.mock.calls.at(-1)
   expect(call).toBeDefined()
   return new URL(String(call?.[0]))
+}
+
+// Promesa diferida: permite controlar exactamente cuándo "resuelve la red"
+// en los tests de cancelación y de resultados obsoletos.
+function makeDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 describe('getCoverUrl', () => {
@@ -423,5 +436,165 @@ describe('searchBooks', () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.any(String), {
       signal: controller.signal,
     })
+  })
+})
+
+// Vacía la cola de microtasks: la cadena fetch → json → then del servicio
+// necesita varios ticks antes de llamar a onResults.
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    await Promise.resolve()
+  }
+}
+
+describe('createSearchController', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  it('con debounce, N búsquedas rápidas provocan 1 fetch con la última query', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+    const onResults = vi.fn()
+    const controller = createSearchController(onResults)
+
+    controller.search('a')
+    vi.advanceTimersByTime(100)
+    controller.search('ab')
+    vi.advanceTimersByTime(100)
+    controller.search('abc')
+    vi.advanceTimersByTime(300)
+    await flushMicrotasks()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(lastRequestedUrl().searchParams.get('q')).toBe('abc')
+    expect(onResults).toHaveBeenCalledOnce()
+  })
+
+  it('con el debounce por defecto (300 ms) no ejecuta antes de tiempo', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+    const controller = createSearchController(vi.fn())
+
+    controller.search('dune')
+    vi.advanceTimersByTime(299)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('solo entrega el resultado de la última búsqueda y descarta el obsoleto', async () => {
+    const onResults = vi.fn()
+    const controller = createSearchController(onResults, { debounceMs: 300 })
+
+    // Deferreds para controlar exactamente cuándo resuelve cada fetch.
+    const firstFetch = makeDeferred<Response>()
+    const secondFetch = makeDeferred<Response>()
+    const signals: Array<AbortSignal | undefined> = []
+    fetchMock.mockImplementation(
+      (_url: unknown, init?: { signal?: AbortSignal }) => {
+        signals.push(init?.signal)
+        return signals.length === 1 ? firstFetch.promise : secondFetch.promise
+      },
+    )
+
+    controller.search('A')
+    vi.advanceTimersByTime(300)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(signals[0]?.aborted).toBe(false)
+
+    // Segunda búsqueda con la primera en vuelo: debe abortarla.
+    controller.search('B')
+    expect(signals[0]?.aborted).toBe(true)
+    vi.advanceTimersByTime(300)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // B resuelve primero, con sus resultados.
+    secondFetch.resolve(makeJsonResponse({ numFound: 1, docs: [fullDoc] }))
+    await flushMicrotasks()
+
+    expect(onResults).toHaveBeenCalledOnce()
+    expect(onResults.mock.calls[0]?.[0]).toEqual({
+      ok: true,
+      results: [
+        {
+          openLibraryKey: '/works/OL123W',
+          title: 'Dune',
+          authors: ['Frank Herbert'],
+          coverId: 8487283,
+          isbn: '9780441013593',
+          firstPublishYear: 1965,
+        },
+      ],
+    })
+
+    // A resuelve tarde: su resultado es obsoleto y NO se entrega.
+    firstFetch.resolve(
+      makeJsonResponse({
+        numFound: 1,
+        docs: [{ key: '/works/OL999W', title: 'Obsoleto' }],
+      }),
+    )
+    await flushMicrotasks()
+
+    expect(onResults).toHaveBeenCalledOnce()
+  })
+
+  it('cancel() tras search() pendiente impide la ejecución del fetch', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+    const onResults = vi.fn()
+    const controller = createSearchController(onResults, { debounceMs: 300 })
+
+    controller.search('dune')
+    controller.cancel()
+    vi.advanceTimersByTime(1000)
+    await flushMicrotasks()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onResults).not.toHaveBeenCalled()
+  })
+
+  it('cancel() con petición en vuelo la aborta y no entrega su resultado', async () => {
+    const onResults = vi.fn()
+    const controller = createSearchController(onResults, { debounceMs: 300 })
+
+    const pendingFetch = makeDeferred<Response>()
+    let capturedSignal: AbortSignal | undefined
+    fetchMock.mockImplementation(
+      (_url: unknown, init?: { signal?: AbortSignal }) => {
+        capturedSignal = init?.signal
+        return pendingFetch.promise
+      },
+    )
+
+    controller.search('dune')
+    vi.advanceTimersByTime(300)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    controller.cancel()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // Aunque la petición resuelva tarde, su resultado no se entrega.
+    pendingFetch.resolve(makeJsonResponse({ numFound: 1, docs: [fullDoc] }))
+    await flushMicrotasks()
+
+    expect(onResults).not.toHaveBeenCalled()
+  })
+
+  it('query en blanco entrega resultados vacíos de inmediato y cancela lo pendiente', async () => {
+    fetchMock.mockResolvedValue(makeJsonResponse({ numFound: 0, docs: [] }))
+    const onResults = vi.fn()
+    const controller = createSearchController(onResults, { debounceMs: 300 })
+
+    controller.search('dune')
+    controller.search('   ')
+    // Entrega inmediata, sin esperar el debounce ni llamar a fetch.
+    expect(onResults).toHaveBeenCalledOnce()
+    expect(onResults).toHaveBeenCalledWith({ ok: true, results: [] })
+
+    vi.advanceTimersByTime(1000)
+    await flushMicrotasks()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onResults).toHaveBeenCalledOnce()
   })
 })

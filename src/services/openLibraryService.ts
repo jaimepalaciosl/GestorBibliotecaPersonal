@@ -1,4 +1,5 @@
 import type { BookSearchResult } from '../types/book'
+import { debounce } from '../utils/debounce'
 
 // Resultado uniforme de la búsqueda (mismo patrón discrimado que AuthResult/
 // ServiceResult): el servicio nunca lanza al llamante y la UI solo ramifica.
@@ -234,6 +235,85 @@ export async function searchBooks(
       return { ok: true, results: [] }
     }
     return { ok: false, message: mapOpenLibraryError(error) }
+  }
+}
+
+export interface SearchController {
+  /** Lanza (con debounce) una búsqueda; entrega solo el resultado más reciente. */
+  search(query: string): void
+  /** Cancela la búsqueda pendiente y la petición en vuelo. */
+  cancel(): void
+}
+
+/**
+ * Envuelve `searchBooks` con debounce + AbortController para que SOLO los
+ * resultados de la última búsqueda lleguen a la UI:
+ *
+ * - `search(query)` reinicia el timer y aborta la petición anterior; al
+ *   ejecutarse, el outcome se descarta si su señal quedó abortada (garantía
+ *   anti-resultados-obsoletos: una petición vieja que resuelve tarde nunca
+ *   se entrega).
+ * - Query en blanco: cancela lo pendiente y entrega resultados vacíos de
+ *   inmediato (la UI que limpia el input espera limpiar la lista sin esperar
+ *   el debounce).
+ * - `cancel()` impide la ejecución pendiente y aborta la petición en vuelo;
+ *   tras `cancel()` nunca se llama a `onResults`.
+ *
+ * No expone estado "cargando" (fuera de alcance): la UI puede gestionar su
+ * propio indicador entre `search()` y `onResults`.
+ *
+ * @param onResults - Callback que recibe el outcome de la última búsqueda.
+ * @param options - `debounceMs` (por defecto 300).
+ * @returns Controlador con `search` y `cancel`.
+ */
+export function createSearchController(
+  onResults: (outcome: BookSearchOutcome) => void,
+  options: { debounceMs?: number } = {},
+): SearchController {
+  const debounceMs = options.debounceMs ?? 300
+
+  // Controlador de la petición en vuelo (null si no hay ninguna).
+  let inFlight: AbortController | null = null
+
+  async function runSearch(query: string): Promise<void> {
+    const controller = new AbortController()
+    inFlight = controller
+
+    const outcome = await searchBooks(query, { signal: controller.signal })
+
+    // Anti-obsoletos: si esta búsqueda fue relevada (señal abortada) mientras
+    // estaba en vuelo, su outcome NO debe llegar a la UI.
+    if (controller.signal.aborted) {
+      return
+    }
+    onResults(outcome)
+  }
+
+  const debouncedRun = debounce((query: string) => {
+    void runSearch(query)
+  }, debounceMs)
+
+  return {
+    search(query: string): void {
+      // Una búsqueda nueva releva a cualquier pendiente: timer limpiado y
+      // petición en vuelo abortada para que solo sobreviva la más reciente.
+      debouncedRun.cancel()
+      inFlight?.abort()
+      inFlight = null
+
+      if (query.trim().length === 0) {
+        onResults({ ok: true, results: [] })
+        return
+      }
+
+      debouncedRun(query)
+    },
+
+    cancel(): void {
+      debouncedRun.cancel()
+      inFlight?.abort()
+      inFlight = null
+    },
   }
 }
 
