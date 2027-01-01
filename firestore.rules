@@ -1,0 +1,20 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Libros de cada usuario: solo el propietario autenticado puede leer
+    // y escribir. El uid del token debe coincidir con {userId}.
+    match /users/{userId}/books/{bookId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Objetivos de lectura de cada usuario: mismo aislamiento por propietario.
+    match /users/{userId}/goals/{goalId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Cualquier otra ruta queda denegada por defecto (regla general de
+    // Firestore: sin match explícito, no hay acceso).
+  }
+}

@@ -1,4 +1,8 @@
+import { useAuth } from './hooks/useAuth'
+
 function App() {
+  const { user, loading, error, isAuthenticated } = useAuth()
+
   return (
     <div className="container py-5">
       <div className="row justify-content-center">
@@ -10,9 +14,35 @@ function App() {
                 Punto de partida de la aplicación. Las funcionalidades de la
                 biblioteca se añadirán en próximas issues.
               </p>
-              <span className="badge text-bg-primary">
-                Proyecto base inicializado
-              </span>
+
+              {error && (
+                <div className="alert alert-danger text-start mt-3 mb-0" role="alert">
+                  {error}
+                </div>
+              )}
+
+              {loading && !error && (
+                <div className="d-flex align-items-center justify-content-center gap-2 mt-3">
+                  <div className="spinner-border spinner-border-sm" role="status">
+                    <span className="visually-hidden">Comprobando sesión…</span>
+                  </div>
+                  <span className="text-secondary">Comprobando sesión…</span>
+                </div>
+              )}
+
+              {!loading && !error && isAuthenticated && user && (
+                <div className="mt-3">
+                  <span className="badge text-bg-success mb-2">Sesión iniciada</span>
+                  <p className="mb-0 text-secondary">{user.email ?? user.uid}</p>
+                </div>
+              )}
+
+              {!loading && !error && !isAuthenticated && (
+                <div className="alert alert-warning mt-3 mb-0" role="alert">
+                  Sesión no iniciada. El login completo llegará en una próxima
+                  issue.
+                </div>
+              )}
             </div>
           </div>
         </div>
