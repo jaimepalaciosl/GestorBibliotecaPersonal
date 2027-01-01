@@ -134,6 +134,15 @@ describe('subscribeToBooks', () => {
     expect(onNext).toHaveBeenCalledExactlyOnceWith([expected])
   })
 
+  it('entrega una lista vacía cuando la biblioteca no tiene libros', () => {
+    const onNext = vi.fn()
+    subscribeToBooks('uid-1', onNext, vi.fn())
+
+    getSnapshotCallbacks().onNext(makeSnapshot([]))
+
+    expect(onNext).toHaveBeenCalledExactlyOnceWith([])
+  })
+
   it('descarta docs inválidos y conserva los válidos', () => {
     const onNext = vi.fn()
     subscribeToBooks('uid-1', onNext, vi.fn())
@@ -219,6 +228,32 @@ describe('subscribeToBooks', () => {
 
     expect(onNext).toHaveBeenCalledExactlyOnceWith([
       expect.objectContaining({ id: 'weird', authors: [], tags: [] }),
+    ])
+  })
+
+  it('normaliza authors/tags con elementos no-cadena a [] (array mixto)', () => {
+    const onNext = vi.fn()
+    subscribeToBooks('uid-1', onNext, vi.fn())
+
+    const { onNext: emit } = getSnapshotCallbacks()
+    emit(
+      makeSnapshot([
+        {
+          id: 'mixed',
+          data: {
+            title: 'Dune',
+            authors: ['Frank Herbert', 42],
+            status: 'to-read',
+            tags: [null],
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        },
+      ]),
+    )
+
+    expect(onNext).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ id: 'mixed', authors: [], tags: [] }),
     ])
   })
 
